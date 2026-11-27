@@ -1,0 +1,120 @@
+COMANDOS DEL LABORATORIO DE DOCKER (versión simple)
+IP del servidor: 162.243.42.131
+
+DROPLET = terminal del servidor | PC = tu computadora
+
+--------------------------------------------
+ENTRAR AL SERVIDOR
+--------------------------------------------
+[PC - PowerShell]
+ssh root@162.243.42.131
+
+--------------------------------------------
+PRÁCTICA 1: DOCKER + NGINX
+--------------------------------------------
+[DROPLET] Instalar Docker
+apt update && apt install -y ca-certificates curl
+install -m 0755 -d /etc/apt/keyrings
+curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+chmod a+r /etc/apt/keyrings/docker.asc
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo $VERSION_CODENAME) stable" | tee /etc/apt/sources.list.d/docker.list > /dev/null
+apt update
+apt install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+docker run hello-world
+
+[DROPLET] Bajar NGINX
+docker pull nginx
+docker images
+
+[DROPLET] Crear carpeta y contenedor
+mkdir -p /home/website
+docker run -d --name nginx-web -p 8888:80 -v /home/website:/usr/share/nginx/html nginx
+docker ps
+
+[DROPLET] Crear la página
+cat > /home/website/index.html << 'EOF'
+<h1>Junior</h1>
+<h2>Matrícula: 20197551</h2>
+EOF
+
+[PC - Navegador]
+http://162.243.42.131:8888
+
+--------------------------------------------
+PRÁCTICA 2: PORTAINER
+--------------------------------------------
+[DROPLET]
+docker volume create portainer_data
+docker run -d --name portainer --restart=always -p 8000:8000 -p 9000:9000 -p 9443:9443 -v /var/run/docker.sock:/var/run/docker.sock -v portainer_data:/data portainer/portainer-ce:lts
+docker ps
+
+[PC - Navegador] (con https://)
+https://162.243.42.131:9443
+
+Si no deja crear el usuario (error 403 o "timed out"):
+[DROPLET]
+docker restart portainer
+docker logs portainer --tail 20
+(copia el setup_token y pégalo en Portainer)
+
+[PC - Navegador] En Portainer:
+Containers -> nginx-web -> Stop
+Luego abre http://162.243.42.131:8888 (debe fallar)
+
+--------------------------------------------
+PRÁCTICA 3: WORDPRESS CON DOCKER COMPOSE
+--------------------------------------------
+[DROPLET]
+docker compose version
+mkdir -p /home/wordpress
+cd /home/wordpress
+nano docker-compose.yml
+
+[DROPLET - dentro de nano] pega esto:
+services:
+  db:
+    image: mysql:8.0
+    container_name: wp-db
+    restart: always
+    environment:
+      MYSQL_ROOT_PASSWORD: "junior1101"
+      MYSQL_DATABASE: wordpress
+      MYSQL_USER: Junior
+      MYSQL_PASSWORD: "Heroicodepapel11"
+    volumes:
+      - db_data:/var/lib/mysql
+
+  wordpress:
+    image: wordpress:latest
+    container_name: wp-app
+    restart: always
+    depends_on:
+      - db
+    ports:
+      - "8080:80"
+    environment:
+      WORDPRESS_DB_HOST: db:3306
+      WORDPRESS_DB_USER: Junior
+      WORDPRESS_DB_PASSWORD: "Heroicodepapel11"
+      WORDPRESS_DB_NAME: wordpress
+    volumes:
+      - wp_data:/var/www/html
+
+volumes:
+  db_data:
+  wp_data:
+
+Guardar: Ctrl+O, Enter. Salir: Ctrl+X
+
+[DROPLET] (dentro de /home/wordpress)
+docker compose up -d
+docker compose ps
+
+[PC - Navegador] (espera 30 segundos)
+http://162.243.42.131:8080
+
+--------------------------------------------
+AL TERMINAR
+--------------------------------------------
+[PC - Navegador] Página del Droplet -> Actions -> Destroy
+(para no gastar el crédito)
