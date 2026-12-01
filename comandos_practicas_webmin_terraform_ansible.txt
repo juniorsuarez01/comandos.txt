@@ -1,0 +1,460 @@
+==============================================================================
+ PRÁCTICAS DE WEBMIN, TERRAFORM Y ANSIBLE
+ Estudiante: Julio Junior Suarez Rodríguez      Matrícula: 20197551
+ Materia: SO3 - Sistemas Operativos (Linux)
+==============================================================================
+
+MÁQUINAS QUE USO
+------------------------------------------------------------------------------
+ [SERVIDOR]  Red Hat Enterprise Linux 10 en VMware (vm1)
+             Controlador de Ansible. Usuario: junior_sr   IP: 192.168.38.129
+ [DROPLET]   Ubuntu 22.04 en DigitalOcean (OS3vm)  ->  Ansible1 (cliente Linux)
+             IP: 137.184.199.61
+ [WINDOWS]   Windows 10 en VMware  ->  Ansible2 (cliente Windows)
+             IP: 192.168.38.131   Usuario de Windows: "Junior windows"
+ [PC HOST]   Mi computadora real, la uso para el navegador y el portal web
+
+Cada bloque dice en qué máquina ejecuto los comandos.
+Las líneas que empiezan con # son mis explicaciones, no se ejecutan.
+
+
+==============================================================================
+ PREPARACIÓN: RED DE LAS MÁQUINAS VIRTUALES
+==============================================================================
+ Las dos VM de VMware están en modo NAT para que se vean entre sí y tengan
+ internet. El servidor tenía una IP fija vieja (192.168.1.150) que no servía
+ en la red NAT, así que la pasé a automática (DHCP).
+
+# ----- [SERVIDOR] -----
+
+# Pruebo si el servidor llega a internet (por IP, sin usar DNS)
+ping -c 3 8.8.8.8
+
+# Veo el nombre de las conexiones de red guardadas
+nmcli -f NAME,DEVICE connection show
+
+# Paso la conexión activa a IP automática y borro la IP, gateway y DNS fijos
+sudo nmcli connection modify "Wired connection 1" ipv4.method auto ipv4.addresses "" ipv4.gateway "" ipv4.dns ""
+
+# Hago lo mismo con el perfil viejo y evito que se active solo
+sudo nmcli connection modify "ens160" ipv4.method auto ipv4.addresses "" ipv4.gateway "" ipv4.dns "" connection.autoconnect no
+
+# Pongo DNS públicos (Google y Cloudflare) e ignoro los que da el DHCP
+sudo nmcli connection modify "Wired connection 1" ipv4.dns "8.8.8.8 1.1.1.1" ipv4.ignore-auto-dns yes
+
+# Reaplico la conexión para que tome los cambios
+sudo nmcli connection up "Wired connection 1"
+
+# Verifico la IP nueva (debe ser 192.168.38.x) y que el DNS resuelva nombres
+ip -4 a
+ping -c 3 raw.githubusercontent.com
+
+# Compruebo que el servidor llegue a la VM de Windows
+ping -c 3 192.168.38.131
+
+# ----- [WINDOWS] (Símbolo del sistema como Administrador) -----
+
+# Permito que el servidor le haga ping a Windows (el firewall lo bloquea por defecto)
+netsh advfirewall firewall add rule name="Ping" protocol=icmpv4:8,any dir=in action=allow
+
+
+==============================================================================
+ PRÁCTICA 1: INSTALACIÓN DE WEBMIN
+==============================================================================
+ Webmin es un panel web para administrar Linux sin escribir comandos.
+ Lo instalo en el servidor y lo uso desde el navegador por el puerto 10000.
+
+# ----- [SERVIDOR] -----
+
+# Descargo el script que registra el repositorio oficial de Webmin
+curl -o webmin-setup-repo.sh https://raw.githubusercontent.com/webmin/webmin/master/webmin-setup-repo.sh
+
+# Ejecuto el script: agrega el repositorio y su clave para que dnf encuentre Webmin
+sudo sh webmin-setup-repo.sh
+
+# Instalo Webmin
+sudo dnf install webmin -y
+
+# Activo el servicio: enable lo inicia en cada arranque y --now lo inicia ahora
+sudo systemctl enable --now webmin
+
+# Abro el puerto 10000 en el firewall; sin esto el navegador no llega al panel
+sudo firewall-cmd --add-port=10000/tcp --permanent
+sudo firewall-cmd --reload
+
+# Confirmo la IP del servidor (192.168.38.129)
+hostname -I
+
+# Miro el gateway real antes de tocar la IP estática desde Webmin
+ip route
+
+# ----- [PC HOST] (navegador) -----
+#   Entro a https://192.168.38.129:10000, acepto la advertencia del certificado
+#   (es autofirmado) e inicio sesión con root.
+
+# Opciones de administración que demuestro en Webmin:
+#   - Usuarios:   System > Users and Groups        (crear y eliminar un usuario)
+#   - Servicios:  System > Bootup and Shutdown     (iniciar, detener y reiniciar sshd)
+#   - Red:        Networking > Network Configuration > Network Interfaces
+#                 (IP estática en ens160 con los mismos datos que ya tiene)
+#   - Software:   System > Software Packages       (instalar, actualizar y eliminar)
+#   - Archivos:   Tools > File Manager             (explorar, editar y eliminar un archivo)
+#   - Monitoreo:  Dashboard y System > System Status (CPU, memoria y disco)
+
+
+==============================================================================
+ PRÁCTICA 2: DESPLIEGUE DE UNA VM CON TERRAFORM EN DIGITALOCEAN
+==============================================================================
+ Terraform es infraestructura como código: describo el servidor en un
+ archivo y Terraform lo crea en DigitalOcean.
+ Especificaciones del profesor: ubuntu-22-04-x64, nombre OS3vm,
+ región nyc1, tamaño s-1vcpu-1gb, con mi llave SSH pública.
+
+# ----- [PC HOST] (portal de DigitalOcean) -----
+#   API > Generar nuevo token > ámbito de lectura y escritura.
+#   Copio el token y lo guardo aparte, porque solo se muestra una vez.
+
+# ----- [SERVIDOR] -----
+
+# Intenté crear una llave ed25519, pero el servidor tiene el modo FIPS activo
+# y no la permite ("ED25519 keys are not allowed in FIPS mode"):
+ssh-keygen -t ed25519 -N "" -f ~/.ssh/id_ed25519
+
+# Por eso uso mi llave RSA que ya existe. Verifico que estén los dos archivos
+ls ~/.ssh/id_rsa*
+
+# Verifico que la llave NO tenga contraseña (debe imprimir una línea "ssh-rsa ...")
+ssh-keygen -y -P "" -f ~/.ssh/id_rsa
+
+# Instalo Terraform desde el repositorio oficial de HashiCorp
+sudo dnf install -y dnf-plugins-core
+sudo dnf config-manager --add-repo https://rpm.releases.hashicorp.com/RHEL/hashicorp.repo
+sudo dnf install terraform -y
+
+# Compruebo la versión instalada
+terraform -version
+
+# Creo la carpeta de trabajo y entro en ella
+mkdir ~/terraform-do && cd ~/terraform-do
+
+# Creo el archivo de configuración
+nano main.tf
+
+# ----- Contenido de main.tf -----
+terraform {
+  required_providers {
+    digitalocean = {
+      source  = "digitalocean/digitalocean"
+      version = "~> 2.0"
+    }
+  }
+}
+
+variable "do_token" {
+  sensitive = true
+}
+
+provider "digitalocean" {
+  token = var.do_token
+}
+
+resource "digitalocean_ssh_key" "ansible" {
+  name       = "llave-servidor-ansible"
+  public_key = file("~/.ssh/id_rsa.pub")
+}
+
+resource "digitalocean_droplet" "os3vm" {
+  image    = "ubuntu-22-04-x64"
+  name     = "OS3vm"
+  region   = "nyc1"
+  size     = "s-1vcpu-1gb"
+  ssh_keys = [digitalocean_ssh_key.ansible.fingerprint]
+}
+
+output "ip_droplet" {
+  value = digitalocean_droplet.os3vm.ipv4_address
+}
+# ----- fin de main.tf -----
+
+# Cargo el token en una variable de entorno sin mostrarlo en pantalla
+# (así no queda escrito en ningún archivo)
+read -s -p "Token: " TF_VAR_do_token; export TF_VAR_do_token; echo
+
+# Descargo el proveedor de DigitalOcean
+terraform init
+
+# Muestro lo que se va a crear sin crear nada (debe decir "2 to add")
+terraform plan
+
+# Creo la VM de verdad; escribo "yes" para confirmar
+terraform apply
+
+# Veo la IP pública del Droplet (137.184.199.61)
+terraform output ip_droplet
+
+# Valido entrando por SSH con la llave, sin contraseña
+ssh root@137.184.199.61
+exit
+
+# ----- [PC HOST] (portal de DigitalOcean) -----
+#   Gotas: aparece OS3vm en NYC1, 1 vCPU y 1 GB de RAM.
+
+
+==============================================================================
+ PRÁCTICA 3: INSTALACIÓN Y CONFIGURACIÓN DE ANSIBLE
+==============================================================================
+ Ansible automatiza tareas en varios equipos desde uno solo, sin agentes.
+ A Linux se conecta por SSH y a Windows por WinRM.
+
+# ----- [SERVIDOR] ----- 3.1 Instalar Ansible
+
+# Instalo Ansible y pip
+sudo dnf install ansible-core python3-pip -y
+
+# pywinrm es la dependencia que permite a Ansible hablar con Windows
+pip3 install --user pywinrm
+
+# Colecciones con los módulos de Windows (win_ping, win_copy, win_chocolatey)
+ansible-galaxy collection install ansible.windows community.windows chocolatey.chocolatey
+
+# Compruebo la instalación
+ansible --version
+
+# ----- [SERVIDOR] ----- 3.2 Conectarme al Droplet
+
+ssh root@137.184.199.61
+
+# ----- [DROPLET] ----- Creo el usuario ansible con permisos de administrador
+
+# Creo el usuario sin contraseña
+adduser --disabled-password --gecos "" ansible
+
+# Le doy sudo sin contraseña (necesario para que Ansible automatice)
+echo "ansible ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/ansible
+
+# Preparo su carpeta .ssh
+mkdir -p /home/ansible/.ssh
+
+# Copio authorized_keys, que ya tiene la llave pública del servidor
+cp /root/.ssh/authorized_keys /home/ansible/.ssh/authorized_keys
+
+# Dejo todo a nombre del usuario ansible
+chown -R ansible:ansible /home/ansible/.ssh
+
+# Permisos que SSH exige (si no, rechaza la llave)
+chmod 700 /home/ansible/.ssh
+chmod 600 /home/ansible/.ssh/authorized_keys
+exit
+
+# ----- [SERVIDOR] ----- Pruebo que ansible entre sin contraseña
+
+ssh ansible@137.184.199.61
+exit
+
+# ----- [WINDOWS] ----- 3.3 Preparo el cliente Windows
+
+# --- Símbolo del sistema como Administrador ---
+
+# Creo el usuario ansible
+net user ansible Junior1101! /add
+
+# Intenté agregarlo al grupo con el nombre, pero falló (error 1376):
+net localgroup administradores ansible /add
+net localgroup administrators ansible /add
+
+# Entro a PowerShell
+powershell
+
+# --- PowerShell como Administrador ---
+
+# Lo agrego al grupo de administradores por su SID, que no depende del idioma
+Add-LocalGroupMember -SID S-1-5-32-544 -Member ansible
+
+# Verifico los miembros del grupo
+Get-LocalGroupMember -SID S-1-5-32-544
+
+# Descargo el script oficial que habilita WinRM
+Invoke-WebRequest -Uri "https://raw.githubusercontent.com/ansible/ansible-documentation/devel/examples/scripts/ConfigureRemotingForAnsible.ps1" -OutFile "$env:TEMP\ConfigureRemotingForAnsible.ps1"
+
+# Lo ejecuto: activa WinRM, crea un certificado autofirmado y abre el puerto 5986
+powershell -ExecutionPolicy Bypass -File "$env:TEMP\ConfigureRemotingForAnsible.ps1" -SkipNetworkProfileCheck
+
+# ----- [SERVIDOR] ----- 3.4 Inventario
+
+sudo mkdir -p /etc/ansible
+sudo nano /etc/ansible/hosts
+
+# ----- Contenido de /etc/ansible/hosts -----
+[linux]
+ansible1 ansible_host=137.184.199.61
+
+[linux:vars]
+ansible_user=ansible
+ansible_ssh_private_key_file=/home/junior_sr/.ssh/id_rsa
+
+[win]
+ansible2 ansible_host=192.168.38.131
+
+[win:vars]
+ansible_user=ansible
+ansible_password=Junior1101!
+ansible_connection=winrm
+ansible_port=5986
+ansible_winrm_transport=basic
+ansible_winrm_server_cert_validation=ignore
+# ----- fin del inventario -----
+
+# Permito que mi usuario lea el inventario
+sudo chmod 644 /etc/ansible/hosts
+
+# ----- [SERVIDOR] ----- 3.5 Pruebo la conexión con ambos clientes
+
+# Grupo [linux]: módulo ping (por SSH)
+ansible linux -m ping
+
+# Grupo [win]: módulo win_ping (por WinRM)
+ansible win -m win_ping
+
+
+==============================================================================
+ PRÁCTICA 4: COMANDOS AD-HOC
+==============================================================================
+ Un comando ad-hoc es una acción de una sola línea con un módulo.
+ Tiene tres partes: el grupo del inventario, el módulo (-m) y los
+ argumentos (-a).
+
+# ----- [WINDOWS] (Símbolo del sistema) ----- Preparación
+
+# Veo mi usuario y la ruta de mi perfil (C:\Users\Junior windows)
+echo %USERNAME%
+echo %USERPROFILE%
+
+# Creo el archivo de prueba en el escritorio (comillas por el espacio en el nombre)
+echo Archivo de prueba de Ansible > "%USERPROFILE%\Desktop\prueba.txt"
+
+# Confirmo que existe
+dir "%USERPROFILE%\Desktop\prueba.txt"
+
+# ----- [SERVIDOR] ----- 4.1 Copio el archivo con win_copy
+
+# remote_src=true indica que el archivo ya está en Windows y no en el servidor.
+# Uso formato JSON en -a porque la ruta tiene un espacio ("Junior windows").
+ansible win -m win_copy -a '{"src": "C:/Users/Junior windows/Desktop/prueba.txt", "dest": "C:/Users/Junior windows/Documents/", "remote_src": true}'
+
+# ----- [WINDOWS] ----- Valido que el archivo llegó a Documentos
+
+dir "%USERPROFILE%\Documents\prueba.txt"
+
+# ----- [SERVIDOR] ----- 4.2 Reinicio la VM Linux con reboot
+
+# -b (become) usa sudo, porque reiniciar requiere privilegios.
+# El módulo reinicia, espera a que vuelva y confirma que responde.
+ansible linux -m reboot -b
+
+# Valido con uptime: debe mostrar solo unos minutos encendido
+ansible linux -a "uptime" -b
+
+
+==============================================================================
+ PRÁCTICA 5: PLAYBOOKS
+==============================================================================
+ Un playbook es un archivo YAML con una lista ordenada de tareas que
+ describe el estado final que quiero (hosts, become y tasks).
+ En YAML la indentación importa: uso dos espacios, nunca tabulaciones.
+
+# ----- [SERVIDOR] ----- Verifico que sigo conectado a ambos clientes
+
+ansible linux -m ping
+ansible win -m win_ping
+
+# ----- [SERVIDOR] ----- 5.1 Playbook para instalar Notepad++ en Windows
+
+nano notepad.yml
+
+# ----- Contenido de notepad.yml -----
+---
+- name: Instalar Notepad++ en Windows
+  hosts: win
+  tasks:
+    - name: Instalar Notepad++
+      chocolatey.chocolatey.win_chocolatey:
+        name: notepadplusplus
+        state: present
+# ----- fin de notepad.yml -----
+
+# win_chocolatey usa Chocolatey, el gestor de paquetes de Windows.
+# state: present significa "asegúrate de que esté instalado".
+
+# Reviso la sintaxis sin ejecutar nada
+ansible-playbook notepad.yml --syntax-check
+
+# Ejecuto el playbook (puede tardar porque Windows descarga de internet)
+ansible-playbook notepad.yml
+
+# ----- [WINDOWS] ----- Valido
+#   Busco Notepad++ en el menú Inicio y lo abro.
+
+# ----- [SERVIDOR] ----- 5.2 Playbook para instalar NGINX en Linux
+
+nano nginx.yml
+
+# ----- Contenido de nginx.yml -----
+---
+- name: Instalar NGINX en Ubuntu
+  hosts: linux
+  become: yes
+  tasks:
+    - name: Instalar NGINX
+      ansible.builtin.apt:
+        name: nginx
+        state: present
+        update_cache: yes
+
+    - name: Iniciar y habilitar NGINX
+      ansible.builtin.service:
+        name: nginx
+        state: started
+        enabled: yes
+# ----- fin de nginx.yml -----
+
+# become: yes ejecuta con sudo. Uso apt (y no dnf) porque el Droplet es Ubuntu.
+# update_cache actualiza la lista de paquetes antes de instalar.
+# started inicia NGINX ahora y enabled lo deja activo en cada arranque.
+
+# Reviso la sintaxis y ejecuto
+ansible-playbook nginx.yml --syntax-check
+ansible-playbook nginx.yml
+
+# Valido el estado del servicio en el Droplet (debe decir active (running))
+ansible linux -a "systemctl status nginx" -b
+
+# ----- [PC HOST] (navegador) -----
+#   Abro http://137.184.199.61 y aparece "Welcome to nginx!".
+
+# Demuestro la idempotencia: ejecuto el mismo playbook otra vez.
+# Debe dar changed=0, porque ya está todo instalado.
+ansible-playbook nginx.yml
+
+
+==============================================================================
+ CIERRE: ELIMINAR LA INFRAESTRUCTURA
+==============================================================================
+ El Droplet cobra mientras exista, así que lo elimino con Terraform.
+
+# ----- [SERVIDOR] -----
+
+cd ~/terraform-do
+
+# Si la terminal es nueva, vuelvo a cargar el token
+read -s -p "Token: " TF_VAR_do_token; export TF_VAR_do_token; echo
+
+# Elimina el Droplet y la llave SSH que creó Terraform; escribo "yes"
+terraform destroy
+
+# ----- [PC HOST] (portal de DigitalOcean) -----
+#   Gotas: confirmo que OS3vm ya no aparece.
+#   API: elimino el token para que no quede ninguna credencial activa.
+
+==============================================================================
+ FIN
+==============================================================================
